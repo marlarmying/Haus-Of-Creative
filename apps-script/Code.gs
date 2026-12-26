@@ -14,31 +14,83 @@ const CONFIG = {
   STATUS_RANK: { 'Work In Progress': 0, 'Pending Review/Feedback': 1, 'Waiting List (Queue)': 2 },
 };
 
+function cleanDesignerName(value) {
+  return String(value || '')
+    .split('http')[0]
+    .split('(')[0]
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function generateIntakeId(ss, brandCode) {
+  const prefix = String(brandCode || 'GEN').trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || 'GEN';
+  const sheets = [CONFIG.SHEETS.ACTIVE, CONFIG.SHEETS.ARCHIVE];
+  let maxNum = 0;
+  let padLen = 3;
+
+  sheets.forEach(name => {
+    const sh = ss.getSheetByName(name);
+    if (!sh || sh.getLastRow() < 2) return;
+    const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h || '').trim());
+    const idCol = headers.indexOf('Intake_ID');
+    if (idCol === -1) return;
+
+    const vals = sh.getRange(2, idCol + 1, sh.getLastRow() - 1, 1).getValues().flat();
+    vals.forEach(v => {
+      const m = String(v || '').trim().toUpperCase().match(new RegExp('^' + prefix + '-(\\d+)$'));
+      if (m) {
+        const n = Number(m[1]);
+        if (n > maxNum) maxNum = n;
+        if (m[1].length > padLen) padLen = m[1].length;
+      }
+    });
+  });
+
+  return prefix + '-' + String(maxNum + 1).padStart(padLen, '0');
+}
+
 function doGet(e) {
   try {
     const params = (e && e.parameter) || {};
-    const role = (params.role || 'designer').toLowerCase();
-    const designer = params.designer || '';
+    const role = String(params.role || 'designer').trim().toLowerCase();
+    const rawDesigner = String(params.designer || '').trim();
     const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
 
     const activeRows = readSheetObjects(ss, CONFIG.SHEETS.ACTIVE).filter(r => r.Intake_ID);
     const masterData = readMasterLists(ss);
 
     if (role === 'designer') {
-      if (!designer) return jsonResponse({ ok: false, error: 'Designer name is required' });
-      const mine = activeRows.filter(r => String(r.Assigned_Designer).trim() === designer.trim());
-      const onHold = mine.filter(r => r.Status === 'On Hold');
+      if (!rawDesigner) return jsonResponse({ ok: false, error: 'Designer name is required' });
+
+      const cleanDesigner = cleanDesignerName(rawDesigner);
+      const mine = activeRows.filter(r => {
+        const sheetDesigner = String(r.Assigned_Designer || '').trim().toLowerCase();
+        const sheetClean = cleanDesignerName(r.Assigned_Designer);
+        return sheetDesigner === rawDesigner.toLowerCase() || sheetClean === cleanDesigner;
+      });
+
+      const onHold = mine.filter(r => String(r.Status || '').trim() === 'On Hold');
       const mainQueue = mine
-        .filter(r => r.Lane === 'Main' && r.Brief_Status === 'Complete' && CONFIG.ACTIVE_STATUSES.includes(r.Status))
+        .filter(r =>
+          String(r.Lane || '').trim().toLowerCase() === 'main' &&
+          String(r.Brief_Status || '').trim().toLowerCase() === 'complete' &&
+          CONFIG.ACTIVE_STATUSES.includes(String(r.Status || '').trim())
+        )
         .sort((a, b) => (Number(a.Queue_Order) || 999) - (Number(b.Queue_Order) || 999));
+
       const minorQueue = mine
-        .filter(r => r.Lane === 'Minor' && r.Brief_Status === 'Complete' && CONFIG.ACTIVE_STATUSES.includes(r.Status))
+        .filter(r =>
+          String(r.Lane || '').trim().toLowerCase() === 'minor' &&
+          String(r.Brief_Status || '').trim().toLowerCase() === 'complete' &&
+          CONFIG.ACTIVE_STATUSES.includes(String(r.Status || '').trim())
+        )
         .sort((a, b) => (Number(a.Queue_Order) || 999) - (Number(b.Queue_Order) || 999));
 
       return jsonResponse({
         ok: true,
         role: 'designer',
-        designer,
+        designer: rawDesigner.split('http')[0].trim(),
         mainWip: mainQueue[0] || null,
         minorWip: minorQueue[0] || null,
         mainQueue,
@@ -48,7 +100,9 @@ function doGet(e) {
     }
 
     const archiveRows = readSheetObjects(ss, CONFIG.SHEETS.ARCHIVE).filter(r => r.Intake_ID);
-    const baseDate = ss.getSheetByName(CONFIG.SHEETS.DASHBOARD).getRange('B4').getValue();
+    const dashSheet = ss.getSheetByName(CONFIG.SHEETS.DASHBOARD);
+    const baseDate = dashSheet ? dashSheet.getRange('B4').getValue() : new Date();
+
     return jsonResponse({
       ok: true,
       role: 'manager',
@@ -77,30 +131,42 @@ function doPost(e) {
 
     if (action === 'addEntry') {
       const sheet = ss.getSheetByName(CONFIG.SHEETS.ACTIVE);
-      const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+      const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h || '').trim());
       const p = body.payload || {};
+
+      const brandCode = String(p.Brand_Code || 'GEN').trim().toUpperCase();
+      const rawId = String(p.Intake_ID || '').trim();
+      const intakeId = (!rawId || rawId.toUpperCase() === 'AUTO')
+        ? generateIntakeId(ss, brandCode)
+        : rawId;
+      p.Intake_ID = intakeId;
+      p.Brand_Code = brandCode;
+
       const isIncomplete = p.Brief_Status === 'Incomplete' || p.Status === 'Pending Official Brief';
       const newRow = headers.map(h => {
+        if (h === 'Intake_ID') return intakeId;
+        if (h === 'Brand_Code') return brandCode;
         if (h === 'Brief_Status') return isIncomplete ? 'Incomplete' : 'Complete';
         if (h === 'Status') return isIncomplete ? 'Pending Official Brief' : (p.Status || 'Waiting List (Queue)');
         if (h === 'Priority') return p.Priority || 'Normal';
         if (h === 'Request_Date') return p.Request_Date || formatDateISO(new Date());
         return p[h] !== undefined ? p[h] : '';
       });
+
       const targetRow = findFirstEmptyRow(sheet, 1);
       sheet.getRange(targetRow, 1, 1, headers.length).setValues([newRow]);
       recalculateSchedules(ss);
-      appendAudit(ss, body.actor || 'Manager', p.Intake_ID || '', 'ADD_ENTRY', JSON.stringify(p));
-      return jsonResponse({ ok: true, row: targetRow });
+      appendAudit(ss, body.actor || 'Manager', intakeId, 'ADD_ENTRY', JSON.stringify(p));
+      return jsonResponse({ ok: true, row: targetRow, intakeId });
     }
 
     if (action === 'updateRow') {
       const sheet = ss.getSheetByName(CONFIG.SHEETS.ACTIVE);
-      const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+      const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h || '').trim());
       const idCol = headers.indexOf('Intake_ID') + 1;
       const lastRow = sheet.getLastRow();
-      const ids = sheet.getRange(2, idCol, Math.max(1, lastRow - 1), 1).getValues().flat();
-      const idx = ids.indexOf(body.intakeId);
+      const ids = sheet.getRange(2, idCol, Math.max(1, lastRow - 1), 1).getValues().flat().map(v => String(v || '').trim());
+      const idx = ids.indexOf(String(body.intakeId || '').trim());
       if (idx === -1) return jsonResponse({ ok: false, error: 'Intake_ID not found' });
 
       const rowNum = idx + 2;
@@ -114,7 +180,7 @@ function doPost(e) {
         }
       });
 
-      const updatedStatus = sheet.getRange(rowNum, headers.indexOf('Status') + 1).getValue();
+      const updatedStatus = String(sheet.getRange(rowNum, headers.indexOf('Status') + 1).getValue() || '').trim();
       if (CONFIG.ARCHIVE_STATUSES.includes(updatedStatus)) {
         moveRowToArchive(ss, rowNum);
       }
@@ -153,32 +219,37 @@ function recalculateSchedules(ss) {
   const sheet = ss.getSheetByName(CONFIG.SHEETS.ACTIVE);
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return;
-  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h || '').trim());
   const idx = Object.fromEntries(headers.map((h, i) => [h, i]));
   const values = sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
 
   const holidays = loadHolidays(ss);
-  const baseCell = ss.getSheetByName(CONFIG.SHEETS.DASHBOARD).getRange('B4').getValue();
+  const dashSheet = ss.getSheetByName(CONFIG.SHEETS.DASHBOARD);
+  const baseCell = dashSheet ? dashSheet.getRange('B4').getValue() : new Date();
   const baseDate = baseCell instanceof Date && !isNaN(baseCell) ? stripTime(baseCell) : stripTime(new Date());
 
   const master = readMasterLists(ss);
-  const designers = master.designers.filter(d => String(d.Active).toUpperCase() === 'TRUE').map(d => d.Designer_Name);
+  const designers = master.designers
+    .filter(d => String(d.Active).trim().toUpperCase() === 'TRUE')
+    .map(d => String(d.Designer_Name || '').trim());
 
   const items = values.map((vals, i) => ({ rowIdx: i, vals }));
 
   designers.forEach(designer => {
+    const designerKey = designer.toLowerCase();
     ['Main', 'Minor'].forEach(lane => {
+      const laneKey = lane.toLowerCase();
       const laneItems = items.filter(it =>
-        String(it.vals[idx.Assigned_Designer]).trim() === designer &&
-        String(it.vals[idx.Lane]).trim() === lane &&
-        String(it.vals[idx.Brief_Status]).trim() === 'Complete' &&
-        CONFIG.ACTIVE_STATUSES.includes(String(it.vals[idx.Status]).trim())
+        String(it.vals[idx.Assigned_Designer] || '').trim().toLowerCase() === designerKey &&
+        String(it.vals[idx.Lane] || '').trim().toLowerCase() === laneKey &&
+        String(it.vals[idx.Brief_Status] || '').trim().toLowerCase() === 'complete' &&
+        CONFIG.ACTIVE_STATUSES.includes(String(it.vals[idx.Status] || '').trim())
       );
 
       laneItems.sort((a, b) => {
-        const sr = (CONFIG.STATUS_RANK[a.vals[idx.Status]] ?? 9) - (CONFIG.STATUS_RANK[b.vals[idx.Status]] ?? 9);
+        const sr = (CONFIG.STATUS_RANK[String(a.vals[idx.Status] || '').trim()] ?? 9) - (CONFIG.STATUS_RANK[String(b.vals[idx.Status] || '').trim()] ?? 9);
         if (sr !== 0) return sr;
-        const pr = (CONFIG.PRIORITY_RANK[a.vals[idx.Priority]] ?? 9) - (CONFIG.PRIORITY_RANK[b.vals[idx.Priority]] ?? 9);
+        const pr = (CONFIG.PRIORITY_RANK[String(a.vals[idx.Priority] || '').trim()] ?? 9) - (CONFIG.PRIORITY_RANK[String(b.vals[idx.Priority] || '').trim()] ?? 9);
         if (pr !== 0) return pr;
         const qa = Number(a.vals[idx.Queue_Order]) || 999;
         const qb = Number(b.vals[idx.Queue_Order]) || 999;
@@ -204,9 +275,9 @@ function recalculateSchedules(ss) {
   });
 
   items.forEach(it => {
-    const st = String(it.vals[idx.Status]).trim();
-    const br = String(it.vals[idx.Brief_Status]).trim();
-    if (br !== 'Complete' || st === 'Pending Official Brief' || st === 'On Hold') {
+    const st = String(it.vals[idx.Status] || '').trim();
+    const br = String(it.vals[idx.Brief_Status] || '').trim().toLowerCase();
+    if (br !== 'complete' || st === 'Pending Official Brief' || st === 'On Hold') {
       it.vals[idx.Queue_Order] = '';
       it.vals[idx.Est_Start] = '';
       it.vals[idx.Est_End] = '';
@@ -231,33 +302,44 @@ function moveRowToArchive(ss, rowNum) {
 }
 
 function buildCapacitySummary(activeRows, designers) {
-  return designers.filter(d => String(d.Active).toUpperCase() === 'TRUE').map(d => {
-    const name = d.Designer_Name;
-    const mine = activeRows.filter(r => r.Assigned_Designer === name && r.Brief_Status === 'Complete' && CONFIG.ACTIVE_STATUSES.includes(r.Status));
-    const main = mine.filter(r => r.Lane === 'Main').sort((a, b) => (Number(a.Queue_Order) || 999) - (Number(b.Queue_Order) || 999));
-    const minor = mine.filter(r => r.Lane === 'Minor').sort((a, b) => (Number(a.Queue_Order) || 999) - (Number(b.Queue_Order) || 999));
-    return {
-      designer: name,
-      mainWip: main[0] || null,
-      minorWip: minor[0] || null,
-      mainQueued: Math.max(0, main.length - 1),
-      minorQueued: Math.max(0, minor.length - 1),
-      mainNextFree: main.length ? main[main.length - 1].Est_End : null,
-      minorNextFree: minor.length ? minor[minor.length - 1].Est_End : null,
-    };
-  });
+  return designers
+    .filter(d => String(d.Active || '').trim().toUpperCase() === 'TRUE')
+    .map(d => {
+      const name = String(d.Designer_Name || '').trim();
+      const nameKey = name.toLowerCase();
+      const mine = activeRows.filter(r =>
+        String(r.Assigned_Designer || '').trim().toLowerCase() === nameKey &&
+        String(r.Brief_Status || '').trim().toLowerCase() === 'complete' &&
+        CONFIG.ACTIVE_STATUSES.includes(String(r.Status || '').trim())
+      );
+      const main = mine
+        .filter(r => String(r.Lane || '').trim().toLowerCase() === 'main')
+        .sort((a, b) => (Number(a.Queue_Order) || 999) - (Number(b.Queue_Order) || 999));
+      const minor = mine
+        .filter(r => String(r.Lane || '').trim().toLowerCase() === 'minor')
+        .sort((a, b) => (Number(a.Queue_Order) || 999) - (Number(b.Queue_Order) || 999));
+      return {
+        designer: name,
+        mainWip: main[0] || null,
+        minorWip: minor[0] || null,
+        mainQueued: Math.max(0, main.length - 1),
+        minorQueued: Math.max(0, minor.length - 1),
+        mainNextFree: main.length ? main[main.length - 1].Est_End : null,
+        minorNextFree: minor.length ? minor[minor.length - 1].Est_End : null,
+      };
+    });
 }
 
 function readSheetObjects(ss, sheetName) {
   const sh = ss.getSheetByName(sheetName);
   if (!sh || sh.getLastRow() < 2) return [];
   const data = sh.getDataRange().getValues();
-  const headers = data[0];
+  const headers = data[0].map(h => String(h || '').trim());
   return data.slice(1).map(r => {
     const obj = {};
     headers.forEach((h, i) => {
       const v = r[i];
-      obj[h] = v instanceof Date ? formatDateISO(v) : v;
+      obj[h] = v instanceof Date ? formatDateISO(v) : (typeof v === 'string' ? v.trim() : v);
     });
     return obj;
   });
@@ -271,7 +353,10 @@ function readMasterLists(ss) {
     for (let r = 1; r < data.length; r++) {
       if (!data[r][startCol]) continue;
       const obj = {};
-      keys.forEach((k, i) => obj[k] = data[r][startCol + i]);
+      keys.forEach((k, i) => {
+        const v = data[r][startCol + i];
+        obj[k] = typeof v === 'string' ? v.trim() : v;
+      });
       out.push(obj);
     }
     return out;
