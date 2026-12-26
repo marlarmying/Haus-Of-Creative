@@ -1,244 +1,436 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Haus Operations UI</title>
+  <link rel="stylesheet" href="./styles.css" />
   <script src="./config.js"></script>
-  <style>
-    body { font-family: Arial, sans-serif; margin: 0; display: flex; min-height: 100vh; background: #f8fafc; color: #0f172a; }
-    aside { width: 230px; background: #0f172a; color: #fff; padding: 20px 14px; display: flex; flex-direction: column; gap: 8px; }
-    aside h2 { margin: 0 0 4px; font-size: 18px; }
-    aside .sub { font-size: 12px; color: #94a3b8; margin-bottom: 14px; }
-    aside button { background: transparent; color: #cbd5e1; border: none; text-align: left; padding: 10px 12px; border-radius: 8px; cursor: pointer; }
-    aside button.active { background: #2563eb; color: #fff; font-weight: bold; }
-    main { flex: 1; padding: 24px; overflow: auto; }
-    .grid-5 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; }
-    .slot-free { background: #dcfce7; color: #166534; padding: 8px; border-radius: 8px; cursor: pointer; font-weight: bold; margin-top: 6px; }
-    .slot-busy { background: #e0e7ff; color: #1e3a8a; padding: 8px; border-radius: 8px; margin-top: 6px; font-size: 12px; }
-    .badge-shift { background: #fef3c7; color: #92400e; padding: 2px 6px; border-radius: 6px; font-size: 11px; font-weight: bold; }
-    table { width: 100%; border-collapse: collapse; background: #fff; }
-    th, td { border: 1px solid #e2e8f0; padding: 8px; font-size: 12px; text-align: left; }
-    th { background: #1e293b; color: #fff; }
-    .locked { background: #f1f5f9; color: #475569; }
-    .warn { background: #fef3c7; border: 1px solid #f59e0b; padding: 12px; border-radius: 8px; margin-bottom: 12px; }
-  </style>
 </head>
 <body>
-  <aside id="sidebar"></aside>
-  <main id="app">Loading...</main>
+  <aside class="sidebar">
+    <div class="brand-title">Haus</div>
+    <div class="brand-sub" id="roleLabel">Creative Manager</div>
+    <div id="navList"></div>
+    <div class="sidebar-footer">
+      <button class="nav-btn" id="switchRoleBtn" style="width:100%">Switch to Designer View</button>
+    </div>
+  </aside>
+
+  <main class="main" id="app">Loading...</main>
+
   <script>
-    const CFG = window.HAUS_CONFIG || { API_URL: '', DESIGNERS: [] };
-    const DESIGNERS = CFG.DESIGNERS || [];
-    let state = { role: 'manager', designer: DESIGNERS[0] || '', tab: 'dashboard', data: null, prefill: null };
+    const CFG = window.HAUS_CONFIG || {};
+    const state = {
+      role: 'manager',
+      designer: (CFG.DESIGNERS && CFG.DESIGNERS[0]) || 'Pyae Sone (Ben)',
+      tab: 'dashboard',
+      search: '',
+      data: null,
+      error: '',
+      prefill: {},
+    };
+
+    function showToast(msg) {
+      const el = document.createElement('div');
+      el.className = 'toast';
+      el.textContent = msg;
+      document.body.appendChild(el);
+      setTimeout(() => el.remove(), 3000);
+    }
 
     async function apiGet(role, designer = '') {
-      const url = `${CFG.API_URL}?role=${encodeURIComponent(role)}&designer=${encodeURIComponent(designer)}`;
-      const res = await fetch(url);
-      return res.json();
+      const url = `${CFG.API_URL}?role=${encodeURIComponent(role)}&designer=${encodeURIComponent(designer)}&_t=${Date.now()}`;
+      const res = await fetch(url, { method: 'GET', redirect: 'follow', cache: 'no-store' });
+      const text = await res.text();
+      return JSON.parse(text);
     }
 
     async function apiPost(body) {
-      const res = await fetch(CFG.API_URL, { method: 'POST', body: JSON.stringify(body) });
-      return res.json();
+      const res = await fetch(CFG.API_URL, {
+        method: 'POST',
+        redirect: 'follow',
+        cache: 'no-store',
+        body: JSON.stringify(body),
+      });
+      const text = await res.text();
+      return JSON.parse(text);
     }
 
-    function renderSidebar() {
-      const sb = document.getElementById('sidebar');
-      if (state.role === 'designer') {
-        sb.innerHTML = `
-          <h2>Haus</h2><div class="sub">Designer · ${state.designer}</div>
-          <button class="active">My Flow</button>
-          <div style="margin-top:auto">
-            <select id="desPick" style="width:100%;padding:6px;margin-bottom:8px;">
-              ${DESIGNERS.map(d => `<option ${d===state.designer?'selected':''}>${d}</option>`).join('')}
-            </select>
-            <button onclick="switchRole('manager')">Switch to Manager</button>
-          </div>`;
-        document.getElementById('desPick').onchange = (e) => { state.designer = e.target.value; loadData(); };
-        return;
+    function matchesSearch(row) {
+      const q = state.search.trim().toLowerCase();
+      if (!q) return true;
+      return [
+        row.Intake_ID,
+        row.Brand_Code,
+        row.Project_Title,
+        row.Project_Type,
+        row.Assigned_Designer,
+        row.Status,
+        row.Contact_Person,
+      ].some(v => String(v || '').toLowerCase().includes(q));
+    }
+
+    function renderNav() {
+      const nav = document.getElementById('navList');
+      const roleLabel = document.getElementById('roleLabel');
+      const switchBtn = document.getElementById('switchRoleBtn');
+
+      if (state.role === 'manager') {
+        roleLabel.textContent = 'Creative Manager';
+        switchBtn.textContent = 'Switch to Designer View';
+        const tabs = [
+          ['dashboard', 'Dashboard'],
+          ['entry', 'Entry'],
+          ['raw', 'Raw View'],
+          ['settings', 'Settings'],
+        ];
+        nav.innerHTML = tabs.map(([id, label]) =>
+          `<button class="nav-btn ${state.tab === id ? 'active' : ''}" data-tab="${id}">${label}</button>`
+        ).join('');
+      } else {
+        roleLabel.textContent = `Designer · ${state.designer}`;
+        switchBtn.textContent = 'Switch to Manager View';
+        nav.innerHTML = `<button class="nav-btn active" data-tab="flow">My Flow</button>`;
       }
-      const tabs = ['dashboard', 'entry', 'raw', 'settings'];
-      const labels = { dashboard: 'Dashboard', entry: 'Entry', raw: 'Raw View', settings: 'Settings' };
-      sb.innerHTML = `
-        <h2>Haus</h2><div class="sub">Creative Manager</div>
-        ${tabs.map(t => `<button class="${state.tab===t?'active':''}" onclick="setTab('${t}')">${labels[t]}</button>`).join('')}
-        <div style="margin-top:auto"><button onclick="switchRole('designer')">Switch to Designer View</button></div>`;
-    }
 
-    function setTab(t) { state.tab = t; renderSidebar(); renderMain(); }
-    function switchRole(r) { state.role = r; state.tab = r === 'designer' ? 'flow' : 'dashboard'; loadData(); }
+      nav.querySelectorAll('[data-tab]').forEach(btn => {
+        btn.onclick = () => {
+          state.tab = btn.dataset.tab;
+          render();
+        };
+      });
+    }
 
     async function loadData() {
-      renderSidebar();
+      state.error = '';
+      try {
+        state.data = state.role === 'manager'
+          ? await apiGet('manager')
+          : await apiGet('designer', state.designer);
+        if (!state.data.ok) state.error = state.data.error || 'API returned ok: false';
+      } catch (err) {
+        state.error = `Network error: ${err.message}`;
+      }
+      render();
+    }
+
+    function renderDashboard() {
+      const summary = (state.data && state.data.capacitySummary) || [];
+      const active = ((state.data && state.data.active) || []).filter(matchesSearch);
+
+      const cards = summary.map(s => {
+        const mainHtml = s.mainWip
+          ? `<div class="slot-wip"><strong>${s.mainWip.Intake_ID}</strong> · ${s.mainWip.Project_Title}<br>${s.mainWip.Est_Start || ''} → ${s.mainWip.Est_End || ''}</div>`
+          : `<div class="slot-free" data-assign-designer="${s.designer}" data-assign-lane="Main">FREE — Click to assign</div>`;
+
+        const minorHtml = s.minorWip
+          ? `<div class="slot-wip"><strong>${s.minorWip.Intake_ID}</strong> · ${s.minorWip.Project_Title}<br>${s.minorWip.Est_Start || ''} → ${s.minorWip.Est_End || ''}</div>`
+          : `<div class="slot-free" data-assign-designer="${s.designer}" data-assign-lane="Minor">FREE — Click to assign</div>`;
+
+        return `
+          <div class="card">
+            <h3>${s.designer}</h3>
+            <div class="lane-label">MAIN LANE (1/1)</div>
+            ${mainHtml}
+            <div class="lane-label">MINOR LANE (1/1)</div>
+            ${minorHtml}
+            <div class="meta">
+              Queue: Main ${s.mainQueued} · Minor ${s.minorQueued}<br>
+              Next free: Main ${s.mainNextFree || 'Today'} · Minor ${s.minorNextFree || 'Today'}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      const searchMatchesHtml = state.search.trim() ? `
+        <h3 style="margin:24px 0 10px">Search Results (${active.length})</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Intake ID</th><th>Brand</th><th>Project</th><th>Designer</th><th>Lane</th><th>Status</th><th>Est. End</th></tr>
+            </thead>
+            <tbody>
+              ${active.map(r => `
+                <tr>
+                  <td><strong>${r.Intake_ID}</strong></td>
+                  <td>${r.Brand_Code || ''}</td>
+                  <td>${r.Project_Title || ''}</td>
+                  <td>${r.Assigned_Designer || ''}</td>
+                  <td>${r.Lane || ''}</td>
+                  <td>${r.Status || ''}</td>
+                  <td>${r.Est_End || ''}</td>
+                </tr>
+              `).join('') || '<tr><td colspan="7">No matching projects</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      ` : '';
+
+      return `
+        <div class="topbar">
+          <h1 style="margin:0">Dashboard</h1>
+          <div class="topbar-actions">
+            <input class="search-input" id="searchBox" placeholder="Search Intake ID, project, designer..." value="${state.search}" />
+            <button class="btn" id="newEntryBtn">+ New Entry</button>
+          </div>
+        </div>
+        <div class="grid">${cards}</div>
+        ${searchMatchesHtml}
+      `;
+    }
+
+    function renderEntry() {
+      const master = (state.data && state.data.master) || {};
+      const brands = master.brands || [];
+      const slaTypes = master.slaTypes || [];
+      const designers = (master.designers || []).map(d => d.Designer_Name);
+      const p = state.prefill || {};
+
+      return `
+        <div class="topbar"><h1 style="margin:0">New Entry</h1></div>
+        <form class="form-grid" id="entryForm">
+          <div class="field">
+            <label>Intake ID (Auto if blank)</label>
+            <input class="input" name="Intake_ID" placeholder="Auto (e.g. GOG-018)" value="${p.Intake_ID || ''}" />
+          </div>
+          <div class="field">
+            <label>Brand Code</label>
+            <select class="select" name="Brand_Code" required>
+              ${brands.map(b => `<option value="${b.Brand_Code}" ${p.Brand_Code === b.Brand_Code ? 'selected' : ''}>${b.Brand_Code} — ${b.Company_BU_Name || ''}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label>Project Type</label>
+            <select class="select" name="Project_Type" id="projType">
+              ${slaTypes.map(t => `<option value="${t.Project_Type}" data-lane="${t.Lane}" data-sla="${t.Default_Lead_Days}">${t.Project_Type}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label>Assigned Designer</label>
+            <select class="select" name="Assigned_Designer">
+              ${designers.map(d => `<option value="${d}" ${p.Assigned_Designer === d ? 'selected' : ''}>${d}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label>Lane</label>
+            <select class="select" name="Lane" id="laneSelect">
+              <option value="Main" ${p.Lane === 'Main' ? 'selected' : ''}>Main</option>
+              <option value="Minor" ${p.Lane === 'Minor' ? 'selected' : ''}>Minor</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>SLA Days</label>
+            <input class="input" type="number" min="1" name="SLA_Days" id="slaDays" value="${p.SLA_Days || 3}" />
+          </div>
+          <div class="field">
+            <label>Priority</label>
+            <select class="select" name="Priority">
+              <option value="Normal">Normal</option>
+              <option value="Urgent">Urgent</option>
+              <option value="Low">Low</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Brief Status</label>
+            <select class="select" name="Brief_Status" id="briefStatus">
+              <option value="Complete">Complete</option>
+              <option value="Incomplete">Incomplete (Pending Official Brief)</option>
+            </select>
+          </div>
+          <div class="field field-full">
+            <label>Project Title</label>
+            <input class="input" name="Project_Title" required value="${p.Project_Title || ''}" />
+          </div>
+          <div class="field field-full">
+            <label>Remarks</label>
+            <input class="input" name="Remarks" value="${p.Remarks || ''}" />
+          </div>
+          <div class="field-full" style="display:flex;gap:10px">
+            <button class="btn" type="submit" id="submitEntryBtn">Save Entry</button>
+            <button class="btn secondary" type="button" id="cancelEntryBtn">Cancel</button>
+          </div>
+        </form>
+      `;
+    }
+
+    function renderRaw() {
+      const rows = ((state.data && state.data.active) || []).filter(matchesSearch);
+      return `
+        <div class="topbar">
+          <h1 style="margin:0">Raw View (${rows.length})</h1>
+          <input class="search-input" id="searchBox" placeholder="Search Intake ID, title, designer, status..." value="${state.search}" />
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Intake ID</th><th>Brand</th><th>Project Title</th><th>Designer</th>
+                <th>Lane</th><th>Priority</th><th>Status</th><th>Est. Start</th><th>Est. End</th><th>Shift</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map(r => `
+                <tr>
+                  <td><strong>${r.Intake_ID}</strong></td>
+                  <td>${r.Brand_Code || ''}</td>
+                  <td>${r.Project_Title || ''}</td>
+                  <td>${r.Assigned_Designer || ''}</td>
+                  <td>${r.Lane || ''}</td>
+                  <td>
+                    <select class="select row-priority" data-id="${r.Intake_ID}">
+                      ${['Urgent', 'Normal', 'Low'].map(pr => `<option ${r.Priority === pr ? 'selected' : ''}>${pr}</option>`).join('')}
+                    </select>
+                  </td>
+                  <td>
+                    <select class="select row-status" data-id="${r.Intake_ID}">
+                      ${['Work In Progress', 'Waiting List (Queue)', 'Pending Review/Feedback', 'Pending Official Brief', 'On Hold', 'Completed', 'Cancelled']
+                        .map(st => `<option ${r.Status === st ? 'selected' : ''}>${st}</option>`).join('')}
+                    </select>
+                  </td>
+                  <td>${r.Est_Start || ''}</td>
+                  <td>${r.Est_End || ''}</td>
+                  <td>${String(r.Shifted).toUpperCase() === 'TRUE' ? '<span class="badge shift">Shifted</span>' : ''}</td>
+                </tr>
+              `).join('') || '<tr><td colspan="10">No rows found</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function renderDesignerFlow() {
+      const d = state.data || {};
+      const list = (arr, title) => `
+        <div class="card">
+          <h3>${title} (${(arr || []).length})</h3>
+          ${(arr || []).map(r => `
+            <div style="padding:8px 0;border-bottom:1px solid var(--border)">
+              <strong>${r.Intake_ID}</strong> · ${r.Project_Title}<br>
+              <span class="meta">${r.Status} · ${r.Est_Start || ''} → ${r.Est_End || ''}</span>
+              ${String(r.Shifted).toUpperCase() === 'TRUE' ? '<span class="badge shift">Shifted</span>' : ''}
+            </div>
+          `).join('') || '<div class="meta">Empty</div>'}
+        </div>
+      `;
+
+      return `
+        <div class="topbar">
+          <h1 style="margin:0">My Flow · ${state.designer}</h1>
+          <select class="select" id="designerPicker">
+            ${(CFG.DESIGNERS || []).map(name => `<option ${name === state.designer ? 'selected' : ''}>${name}</option>`).join('')}
+          </select>
+        </div>
+        <div class="grid">
+          ${list(d.mainQueue, 'Main Queue')}
+          ${list(d.minorQueue, 'Minor Queue')}
+          ${list(d.onHold, 'On Hold')}
+        </div>
+      `;
+    }
+
+    function render() {
+      renderNav();
       const app = document.getElementById('app');
-      if (!CFG.API_URL || CFG.API_URL.includes('YOUR_DEPLOYMENT_ID')) {
-        app.innerHTML = '<div class="warn">Set your Apps Script /exec URL in <b>config.js</b> first.</div>';
+
+      if (state.error) {
+        app.innerHTML = `<div class="error-box">${state.error}</div>`;
         return;
       }
-      app.innerHTML = 'Syncing with Google Sheets...';
-      try {
-        const res = await apiGet(state.role, state.designer);
-        if (!res || !res.ok) { app.innerText = res?.error || 'Load failed'; return; }
-        state.data = res;
-        renderMain();
-      } catch (e) {
-        app.innerText = 'Network error: ' + e.message;
+      if (!state.data) {
+        app.innerHTML = 'Loading...';
+        return;
       }
+
+      if (state.role === 'designer') {
+        app.innerHTML = renderDesignerFlow();
+        document.getElementById('designerPicker').onchange = e => {
+          state.designer = e.target.value;
+          loadData();
+        };
+        return;
+      }
+
+      if (state.tab === 'dashboard') app.innerHTML = renderDashboard();
+      else if (state.tab === 'entry') app.innerHTML = renderEntry();
+      else if (state.tab === 'raw') app.innerHTML = renderRaw();
+      else app.innerHTML = `<div class="card"><h3>Settings</h3><div class="meta">API: ${CFG.API_URL}</div></div>`;
+
+      const searchBox = document.getElementById('searchBox');
+      if (searchBox) {
+        searchBox.oninput = e => {
+          state.search = e.target.value;
+          render();
+          const el = document.getElementById('searchBox');
+          if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+        };
+      }
+
+      const newEntryBtn = document.getElementById('newEntryBtn');
+      if (newEntryBtn) {
+        newEntryBtn.onclick = () => { state.prefill = {}; state.tab = 'entry'; render(); };
+      }
+
+      document.querySelectorAll('[data-assign-designer]').forEach(el => {
+        el.onclick = () => {
+          state.prefill = { Assigned_Designer: el.dataset.assignDesigner, Lane: el.dataset.assignLane };
+          state.tab = 'entry';
+          render();
+        };
+      });
+
+      const entryForm = document.getElementById('entryForm');
+      if (entryForm) {
+        document.getElementById('cancelEntryBtn').onclick = () => { state.tab = 'dashboard'; render(); };
+        document.getElementById('projType').onchange = e => {
+          const opt = e.target.selectedOptions[0];
+          if (opt && opt.dataset.lane) document.getElementById('laneSelect').value = opt.dataset.lane;
+          if (opt && opt.dataset.sla) document.getElementById('slaDays').value = opt.dataset.sla;
+        };
+        entryForm.onsubmit = async e => {
+          e.preventDefault();
+          const fd = new FormData(entryForm);
+          const payload = Object.fromEntries(fd.entries());
+          const btn = document.getElementById('submitEntryBtn');
+          btn.disabled = true;
+          try {
+            const res = await apiPost({ role: 'manager', actor: 'Manager', action: 'addEntry', payload });
+            if (!res.ok) throw new Error(res.error || 'Failed to save');
+            showToast(`Saved: ${res.intakeId || payload.Intake_ID}`);
+            state.prefill = {};
+            state.tab = 'dashboard';
+            await loadData();
+          } catch (err) {
+            showToast(`Error: ${err.message}`);
+            btn.disabled = false;
+          }
+        };
+      }
+
+      document.querySelectorAll('.row-priority, .row-status').forEach(sel => {
+        sel.onchange = async () => {
+          const intakeId = sel.dataset.id;
+          const tr = sel.closest('tr');
+          const patch = {
+            Priority: tr.querySelector('.row-priority').value,
+            Status: tr.querySelector('.row-status').value,
+          };
+          try {
+            const res = await apiPost({ role: 'manager', actor: 'Manager', action: 'updateRow', intakeId, patch });
+            if (!res.ok) throw new Error(res.error || 'Update failed');
+            showToast(`Updated ${intakeId}`);
+            await loadData();
+          } catch (err) {
+            showToast(`Error: ${err.message}`);
+          }
+        };
+      });
     }
 
-    function renderMain() {
-      const app = document.getElementById('app');
-      if (state.role === 'designer') return renderMyFlow(app);
-      if (state.tab === 'dashboard') return renderDashboard(app);
-      if (state.tab === 'entry') return renderEntry(app);
-      if (state.tab === 'raw') return renderRaw(app);
-      if (state.tab === 'settings') return renderSettings(app);
-    }
-
-    function renderDashboard(app) {
-      const sum = state.data.capacitySummary || [];
-      app.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
-          <h1 style="margin:0;">Dashboard</h1>
-          <button onclick="openPrefill('','Main')" style="background:#2563eb;color:#fff;border:none;padding:10px 16px;border-radius:8px;cursor:pointer;">+ New Entry</button>
-        </div>
-        <div class="grid-5">
-          ${sum.map(s => `
-            <div class="card">
-              <div style="font-weight:bold;margin-bottom:8px;">${s.designer}</div>
-              <div style="font-size:11px;color:#64748b;">MAIN LANE (1/1)</div>
-              ${s.mainWip
-                ? `<div class="slot-busy">${s.mainWip.Intake_ID} · ${s.mainWip.Project_Title}<br>${s.mainWip.Est_Start} → ${s.mainWip.Est_End}</div>`
-                : `<div class="slot-free" onclick="openPrefill('${s.designer}','Main')">FREE — Click to assign</div>`}
-              <div style="font-size:11px;color:#64748b;margin-top:10px;">MINOR LANE (1/1)</div>
-              ${s.minorWip
-                ? `<div class="slot-busy">${s.minorWip.Intake_ID} · ${s.minorWip.Project_Title}<br>${s.minorWip.Est_Start} → ${s.minorWip.Est_End}</div>`
-                : `<div class="slot-free" onclick="openPrefill('${s.designer}','Minor')">FREE — Click to assign</div>`}
-              <div style="font-size:12px;margin-top:10px;">Queue: Main ${s.mainQueued} · Minor ${s.minorQueued}</div>
-              <div style="font-size:11px;color:#475569;">Next free: Main ${s.mainNextFree || 'Today'} · Minor ${s.minorNextFree || 'Today'}</div>
-            </div>
-          `).join('')}
-        </div>`;
-    }
-
-    function openPrefill(designer, lane) { state.prefill = { designer, lane }; setTab('entry'); }
-
-    function renderEntry(app) {
-      const p = state.prefill || {};
-      const m = state.data.master || {};
-      app.innerHTML = `
-        <h1>New Entry</h1>
-        <div class="card" style="max-width:640px;display:grid;gap:10px;">
-          <input id="f_id" placeholder="Intake_ID (e.g. MGP-099)" />
-          <select id="f_brand">${(m.brands||[]).map(b=>`<option value="${b.Brand_Code}">${b.Brand_Code} — ${b.Company_BU_Name}</option>`).join('')}</select>
-          <input id="f_title" placeholder="Project Title / Brief" />
-          <select id="f_type">${(m.slaTypes||[]).map(t=>`<option value="${t.Project_Type}">${t.Project_Type} (${t.Lane}, ${t.Default_Lead_Days}d)</option>`).join('')}</select>
-          <select id="f_prio"><option>Normal</option><option>Urgent</option><option>Low</option></select>
-          <select id="f_des"><option value="">-- Unassigned --</option>${DESIGNERS.map(d=>`<option ${d===p.designer?'selected':''}>${d}</option>`).join('')}</select>
-          <select id="f_brief" onchange="toggleBriefGate()">
-            <option value="Complete">Official brief complete</option>
-            <option value="Incomplete">Brief incomplete (Pending Official Brief)</option>
-          </select>
-          <input id="f_remarks" placeholder="Remarks" />
-          <button id="f_submit" onclick="submitEntry()" style="background:#2563eb;color:#fff;border:none;padding:10px;border-radius:8px;cursor:pointer;">Assign to Queue / Lane</button>
-        </div>`;
-      toggleBriefGate();
-    }
-
-    function toggleBriefGate() {
-      const inc = document.getElementById('f_brief').value === 'Incomplete';
-      document.getElementById('f_submit').textContent = inc ? 'Save as Pending Brief (No Queue)' : 'Assign to Queue / Lane';
-    }
-
-    async function submitEntry() {
-      const briefStatus = document.getElementById('f_brief').value;
-      const payload = {
-        Intake_ID: document.getElementById('f_id').value.trim(),
-        Brand_Code: document.getElementById('f_brand').value,
-        Project_Title: document.getElementById('f_title').value.trim(),
-        Project_Type: document.getElementById('f_type').value,
-        Priority: document.getElementById('f_prio').value,
-        Assigned_Designer: document.getElementById('f_des').value,
-        Brief_Status: briefStatus,
-        Status: briefStatus === 'Incomplete' ? 'Pending Official Brief' : 'Waiting List (Queue)',
-        Remarks: document.getElementById('f_remarks').value.trim(),
-      };
-      await apiPost({ role: 'manager', action: 'addEntry', payload });
-      state.prefill = null;
-      setTab('dashboard');
+    document.getElementById('switchRoleBtn').onclick = () => {
+      state.role = state.role === 'manager' ? 'designer' : 'manager';
       loadData();
-    }
-
-    function renderRaw(app) {
-      const rows = state.data.active || [];
-      app.innerHTML = `
-        <h1>Raw View (Active)</h1>
-        <p style="font-size:12px;color:#475569;">Locked: Intake_ID, Lane, SLA_Days, Est_Start, Est_End, Shifted. Editable: Priority, Status, Queue_Order.</p>
-        <table>
-          <thead><tr><th>ID</th><th>Brand</th><th>Title</th><th>Lane</th><th>SLA</th><th>Priority</th><th>Status</th><th>Order</th><th>Start</th><th>End</th><th>Shifted</th><th>Save</th></tr></thead>
-          <tbody>
-            ${rows.map(r => `
-              <tr>
-                <td class="locked">${r.Intake_ID}</td>
-                <td>${r.Brand_Code}</td>
-                <td>${r.Project_Title}</td>
-                <td class="locked">${r.Lane}</td>
-                <td class="locked">${r.SLA_Days}</td>
-                <td><select id="p_${r.Intake_ID}">${['Urgent','Normal','Low'].map(x=>`<option ${x===r.Priority?'selected':''}>${x}</option>`).join('')}</select></td>
-                <td><select id="s_${r.Intake_ID}">${['Work In Progress','Waiting List (Queue)','Pending Review/Feedback','On Hold','Pending Official Brief','Completed','Cancelled'].map(x=>`<option ${x===r.Status?'selected':''}>${x}</option>`).join('')}</select></td>
-                <td><input id="q_${r.Intake_ID}" value="${r.Queue_Order||''}" style="width:45px;" /></td>
-                <td class="locked">${r.Est_Start||''}</td>
-                <td class="locked">${r.Est_End||''}</td>
-                <td class="locked">${r.Shifted==='TRUE'?'<span class="badge-shift">Shifted</span>':''}</td>
-                <td><button onclick="saveRow('${r.Intake_ID}')">Save</button></td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>`;
-    }
-
-    async function saveRow(id) {
-      const patch = {
-        Priority: document.getElementById('p_' + id).value,
-        Status: document.getElementById('s_' + id).value,
-        Queue_Order: document.getElementById('q_' + id).value,
-      };
-      await apiPost({ role: 'manager', action: 'updateRow', intakeId: id, patch });
-      loadData();
-    }
-
-    function renderSettings(app) {
-      const m = state.data.master || {};
-      app.innerHTML = `
-        <h1>Settings (Master Lists)</h1>
-        <div class="card">
-          <h3>Project Types & Numeric SLA Days</h3>
-          <table>
-            <thead><tr><th>Project Type</th><th>Default Tier</th><th>Lane</th><th>Lead Days</th></tr></thead>
-            <tbody>${(m.slaTypes||[]).map(t=>`<tr><td>${t.Project_Type}</td><td>${t.Default_SLA_Tier}</td><td>${t.Lane}</td><td>${t.Default_Lead_Days}</td></tr>`).join('')}</tbody>
-          </table>
-        </div>`;
-    }
-
-    function renderMyFlow(app) {
-      const d = state.data;
-      const qRows = [...(d.mainQueue||[]).map(x=>({...x, _lane:'Main'})), ...(d.minorQueue||[]).map(x=>({...x, _lane:'Minor'}))];
-      app.innerHTML = `
-        <h1>My Flow (${d.designer}) — Read-Only</h1>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px;">
-          <div class="card"><b>Main WIP (1/1)</b><br>${d.mainWip ? `${d.mainWip.Intake_ID} · ${d.mainWip.Project_Title} (${d.mainWip.Est_Start} → ${d.mainWip.Est_End})` : 'FREE'}</div>
-          <div class="card"><b>Minor WIP (1/1)</b><br>${d.minorWip ? `${d.minorWip.Intake_ID} · ${d.minorWip.Project_Title} (${d.minorWip.Est_Start} → ${d.minorWip.Est_End})` : 'FREE'}</div>
-        </div>
-        ${(d.onHold||[]).length ? `<div class="warn"><b>On Hold Remarks:</b><br>${d.onHold.map(h=>`${h.Intake_ID}: ${h.Remarks||'No remark'}`).join('<br>')}</div>` : ''}
-        <table>
-          <thead><tr><th>Lane</th><th>Queue #</th><th>ID</th><th>Title</th><th>Priority</th><th>Est. Start</th><th>Est. End</th><th>Shifted</th></tr></thead>
-          <tbody>
-            ${qRows.map(r=>`<tr><td>${r._lane}</td><td>${r.Queue_Order}</td><td>${r.Intake_ID}</td><td>${r.Project_Title}</td><td>${r.Priority}</td><td>${r.Est_Start||''}</td><td>${r.Est_End||''}</td><td>${r.Shifted==='TRUE'?'<span class="badge-shift">Shifted</span>':''}</td></tr>`).join('')}
-          </tbody>
-        </table>`;
-    }
+    };
 
     loadData();
   </script>
